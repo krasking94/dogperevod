@@ -13,7 +13,7 @@ import java.util.List;
 
 /** Audio and annotations are private to the installation. CSV contains trials only. */
 final class Journal extends SQLiteOpenHelper {
-    Journal(Context ctx) { super(ctx, "dog.db", null, 1); }
+    Journal(Context ctx) { super(ctx, "dog.db", null, 2); }
 
     @Override public void onConfigure(SQLiteDatabase db) {
         db.setForeignKeyConstraintsEnabled(true);
@@ -27,9 +27,37 @@ final class Journal extends SQLiteOpenHelper {
         // Keep the original clip number in trials, even after the recording is removed.
         db.execSQL("CREATE TABLE trials(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, cue INTEGER NOT NULL," +
                 " clip INTEGER NOT NULL, random INTEGER NOT NULL, assisted INTEGER NOT NULL, reaction INTEGER NOT NULL)");
+        createChoices(db);
     }
+
+    private void createChoices(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE choices(id INTEGER PRIMARY KEY, at INTEGER NOT NULL," +
+                " lhs TEXT NOT NULL, rhs TEXT NOT NULL, side INTEGER NOT NULL, followup INTEGER NOT NULL)");
+    }
+
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Unsupported database version");
+        if (oldVersion == 1 && newVersion == 2) createChoices(db);
+        else throw new IllegalStateException("Unsupported database version");
+    }
+
+    void choice(String left, String right, int side, int followup) {
+        ContentValues v = new ContentValues();
+        v.put("at", System.currentTimeMillis());
+        v.put("lhs", left);
+        v.put("rhs", right);
+        v.put("side", side);
+        v.put("followup", followup);
+        getWritableDatabase().insertOrThrow("choices", null, v);
+    }
+
+    Cursor choices(String first, String second) {
+        return getReadableDatabase().rawQuery("SELECT id,at,lhs,rhs,side,followup FROM choices " +
+                "WHERE (lhs=? AND rhs=?) OR (lhs=? AND rhs=?) ORDER BY id DESC",
+                new String[]{first, second, second, first});
+    }
+
+    void undoChoice(long id) {
+        getWritableDatabase().delete("choices", "id=?", new String[]{Long.toString(id)});
     }
 
     static final class Clip {
@@ -111,8 +139,8 @@ final class Journal extends SQLiteOpenHelper {
         try (Cursor c = trials()) {
             while (c.moveToNext()) {
                 String row = java.time.Instant.ofEpochMilli(c.getLong(1)) + ";" +
-                        Signals.NAMES[c.getInt(2)] + ";" + c.getLong(3) + ";" +
-                        c.getInt(4) + ";" + c.getInt(5) + ";" + Signals.REACTIONS[c.getInt(6)] + "\r\n";
+                        Cue.nameOf(c.getInt(2)) + ";" + c.getLong(3) + ";" +
+                        c.getInt(4) + ";" + c.getInt(5) + ";" + Cue.reactionOf(c.getInt(6)) + "\r\n";
                 out.write(row.getBytes(StandardCharsets.UTF_8));
             }
         }

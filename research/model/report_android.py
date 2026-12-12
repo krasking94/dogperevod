@@ -9,14 +9,15 @@ LOG = HERE.parents[1] / ".cache/bench.log"
 
 def main():
     text = LOG.read_text(encoding="utf-8-sig")
-    if "INSTRUMENTATION_CODE: -1" not in text or "checked=3 cues + 211 samples" not in text:
+    if "INSTRUMENTATION_CODE: -1" not in text or "checked=9 cues + 261 samples" not in text:
         raise ValueError("Incomplete Android benchmark")
     with (HERE / "evaluation.csv").open(encoding="utf-8") as file:
         groups = {Path(r["clip"]).stem: r["category"] for r in csv.DictReader(file)}
-    groups.update({f"cue{i}": "app" for i in range(3)})
+    groups.update({f"cue_{stem}": "app" for stem in "voice come place sit down stand heel paw fetch".split()})
     with (HERE / "external.csv").open(encoding="utf-8") as file:
         groups.update({r["source"]: "video" for r in csv.DictReader(file) if r["source"].isdigit()})
     groups.update({f"dog_{i}": "barkmeow" for i in [0, 10, 21, 38, 39, 40]})
+    groups.update({f"cat_{i}": "barkmeow_cat" for i in range(50)})
     stats = collections.defaultdict(collections.Counter)
     rows = {}
     for line in text.splitlines():

@@ -20,22 +20,23 @@ public final class CheckRunner extends Instrumentation {
     @Override public void onStart() {
         Bundle output = new Bundle();
         try (DogSounds model = new DogSounds(getTargetContext())) {
-            int[] resources = {R.raw.cue_voice, R.raw.cue_come, R.raw.cue_place};
-            for (int i = 0; i < resources.length; i++) {
-                try (InputStream in = getTargetContext().getResources().openRawResource(resources[i])) {
-                    check(model, "cue" + i, in);
+            for (Cue cue : Cue.values()) {
+                try (InputStream in = getTargetContext().getResources().openRawResource(cue.raw)) {
+                    check(model, "cue_" + cue.name().toLowerCase(Locale.ROOT), in);
                 }
             }
             AssetManager assets = getContext().getAssets();
             String[] fixtures = assets.list("samples");
             if (fixtures == null) throw new IOException("Asset scan failed");
+            int checked = 0;
             for (String file : fixtures) {
                 if (!file.endsWith(".pcm")) continue;
                 try (InputStream in = assets.open("samples/" + file)) {
                     check(model, file, in);
+                    checked++;
                 }
             }
-            output.putString("checked", "3 cues + " + fixtures.length + " samples");
+            output.putString("checked", Cue.values().length + " cues + " + checked + " samples");
             finish(Activity.RESULT_OK, output);
         } catch (Throwable e) {
             output.putString("failure", Log.getStackTraceString(e));

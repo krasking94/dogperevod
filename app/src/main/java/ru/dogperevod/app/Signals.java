@@ -6,11 +6,6 @@ import java.nio.ByteOrder;
 final class Signals {
     static final int RATE = 16000;
     static final int LIMIT = RATE * 6;
-    static final int SILENT = 3;
-    static final String[] NAMES = {"Голос", "Ко мне", "Место", "Тишина"};
-    static final String[] DESCRIPTIONS = {"Один лай", "Два с паузой", "Короткая серия"};
-    static final String[] REACTIONS = {"Подала голос", "Подошла ко мне", "Пошла на место",
-            "Другая реакция", "Без реакции"};
 
     private Signals() {}
 
@@ -53,7 +48,4 @@ final class Signals {
         return values;
     }
 
-    static boolean matched(int cue, int reaction) {
-        return cue != SILENT && cue == reaction;
-    }
 }

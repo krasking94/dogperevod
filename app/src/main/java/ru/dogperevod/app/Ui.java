@@ -27,9 +27,8 @@ abstract class Ui extends Activity {
             RED = 0xffae3c29, GREEN = 0xff146555, MINT = 0xffdaf3e9;
     static final int[] ACCENTS = {BLUE, GREEN, RED};
     static final int[] PALE = {LILAC, MINT, 0xffffe5d7};
-    static final int[] ICONS = {R.drawable.ic_voice, R.drawable.ic_walk, R.drawable.ic_home};
-    private static final int[] TABS = {R.drawable.ic_paw, R.drawable.ic_sound, R.drawable.ic_journal};
-    private static final String[] TITLES = {"Команды", "Разбор", "Журнал"};
+    private static final int[] TABS = {R.drawable.ic_paw, R.drawable.ic_dialog, R.drawable.ic_sound, R.drawable.ic_journal};
+    private static final String[] TITLES = {"Команды", "Диалог", "Разбор", "Журнал"};
     LinearLayout page;
     ScrollView scroll;
     int tab;
