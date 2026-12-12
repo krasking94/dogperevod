@@ -1,0 +1,35 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace = 'ru.dogperevod.app'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'ru.dogperevod.app'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0'
+        testInstrumentationRunner = 'ru.dogperevod.app.CheckRunner'
+    }
+    androidResources { noCompress += 'tflite' }
+    sourceSets { androidTest.assets.srcDir('../.cache/bench') }
+    buildTypes {
+        pilot {
+            initWith release
+            signingConfig = signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation('com.google.ai.edge.litert:litert:2.4.1') {
+        // YAMNet ships inside the APK. There is no delivery service or remote model.
+        exclude group: 'com.google.android.play', module: 'ai-delivery'
+    }
+    testImplementation 'junit:junit:4.13.2'
+}
