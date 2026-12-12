@@ -36,13 +36,25 @@ def barkmeow_clips():
     with (HERE.parent / "audio/clips.csv").open(encoding="utf-8") as file:
         clips = {r["file"]: r["sha256"] for r in csv.DictReader(file)
                  if r["dataset"] == "BarkMeowDB" and not r["repeats"]}
-    with tarfile.open(ROOT / ".cache/audio/barkmeow_v0.2.tar.gz") as archive:
+    path = ROOT / ".cache/audio/barkmeow_v0.2.tar.gz"
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != "d47826703a65cb5a2e11f55f1097202641e0d00bd337003168f3e2ce433b8ee4":
+        raise ValueError("BarkMeowDB archive checksum mismatch")
+    with tarfile.open(path) as archive:
+        # Include the entire cat class as a separate negative control, without fitting.
+        cats = sorted(m.name for m in archive if m.isfile() and m.name.startswith("barkmeow/cat/")
+                      and m.name.lower().endswith(".wav"))
+        if cats != sorted(f"barkmeow/cat/cat_{i}.wav" for i in range(50)):
+            raise ValueError("Unexpected BarkMeowDB cat manifest")
+        clips.update(dict.fromkeys(cats))
         for name, checksum in clips.items():
             blob = archive.extractfile(name).read()
-            if hashlib.sha256(blob).hexdigest() != checksum:
+            if checksum is not None and hashlib.sha256(blob).hexdigest() != checksum:
                 raise ValueError(f"Checksum mismatch for {name}")
             rate, samples = wavfile.read(io.BytesIO(blob))
-            if rate != 16000 or samples.ndim != 1 or samples.dtype.kind != "f":
+            if (rate != 16000 or samples.ndim != 1 or samples.dtype.kind != "f"
+                    or not len(samples) or not np.isfinite(samples).all()):
                 raise ValueError(f"Unexpected format for {name}")
             x = samples[:LIMIT].astype(float)
             # Attenuate out-of-range float recordings only. Preserve the others' levels.
@@ -54,13 +66,17 @@ def main():
     clips = dict(esc_clips())
     clips.update((key, pcm) for key, pcm in soundtracks() if key.isdecimal())
     clips.update(barkmeow_clips())
-    if len(clips) != 198 + 7 + 6:
+    if len(clips) != 198 + 7 + 6 + 50:
         raise ValueError("Unexpected clip count")
+    if len(set(clips.values())) != len(clips):
+        raise ValueError("Repeated PCM in benchmark")
     OUT.mkdir(parents=True, exist_ok=True)
     for key, pcm in clips.items():
-        if not 0 < len(pcm) <= 2 * LIMIT or len(pcm) % 2:
-            raise ValueError(f"Unexpected PCM length for {key}")
-        (OUT / (key + ".pcm")).write_bytes(pcm)
+        if not 0 < len(pcm) <= 2 * LIMIT or len(pcm) % 2 or not np.frombuffer(pcm, "<i2").any():
+            raise ValueError(f"Invalid PCM for {key}")
+        target = OUT / (key + ".pcm")
+        if not target.is_file() or target.read_bytes() != pcm:
+            target.write_bytes(pcm)
     print(f"{len(clips)} clips, {sum(map(len, clips.values()))} bytes in {OUT}")
 
 

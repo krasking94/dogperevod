@@ -204,7 +204,8 @@ public final class Acoustics {
         }
     }
 
-    private static void fft(double[] real, double[] imag) {
+    /** Unscaled in-place FFT. Supply real samples of power-of-two length and zero imaginary input. */
+    static void fft(double[] real, double[] imag) {
         int n = real.length;
         // Bit-reversed input order. Imaginary inputs start at zero.
         for (int i = 1, j = 0; i < n; i++) {

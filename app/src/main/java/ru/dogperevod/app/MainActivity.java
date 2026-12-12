@@ -10,17 +10,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputFilter;
-import android.view.View;
-import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -28,7 +24,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -36,16 +31,14 @@ import static ru.dogperevod.app.Signals.*;
 
 public final class MainActivity extends Ui {
     private static final int MIC = 10, IMPORT = 11, EXPORT = 12;
-    private static final int[] RAW = {R.raw.cue_voice, R.raw.cue_come, R.raw.cue_place};
     private static final Locale RU = Locale.forLanguageTag("ru");
     private final Sound sound = new Sound();
-    private final Random random = new Random();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Map<Long, Acoustics.Result> cache = new HashMap<>();
-    private final short[][] cues = new short[3][];
-    private final long[] sources = new long[3];
+    private Commands commands;
+    private Dialogue dialogue;
     private Journal db;
-    private boolean playing, recording, reading;
+    private boolean playing, recording, reading, linkNextChoice;
     private int task;
     private short[] sample;
     private Acoustics.Result result;
@@ -56,6 +49,8 @@ public final class MainActivity extends Ui {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         db = new Journal(this);
+        commands = new Commands(this, db, sound);
+        dialogue = new Dialogue(this, db);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         if (state != null) tab = state.getInt("tab");
         if (getLastNonConfigurationInstance() instanceof short[]) {
@@ -73,7 +68,7 @@ public final class MainActivity extends Ui {
         super.onPause();
         boolean refresh = recording || playing;
         if (playing && dialog != null && dialog.isShowing()) dialog.dismiss();
-        sound.cancel();
+        commands.cancel();
         playing = recording = false;
         if (refresh) render();
     }
@@ -87,27 +82,30 @@ public final class MainActivity extends Ui {
         super.onDestroy();
     }
 
-    private void render() {
+    void render() {
         shell();
-        if (tab == 0) commands();
-        else if (tab == 1) listen();
+        if (tab == 0) commands.render();
+        else if (tab == 1) dialogue.render();
+        else if (tab == 2) listen();
         else history();
     }
 
     @Override void navigate(int destination) {
         if (reading) { toast("Подождите, идёт разбор звука"); return; }
         if (tab == destination) return;
-        sound.cancel();
+        commands.cancel();
         playing = recording = false;
+        if (destination != 1) linkNextChoice = false;
         tab = destination;
         render();
     }
 
-    private void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
+    void toast(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
 
-    private void show(AlertDialog.Builder builder) {
+    AlertDialog show(AlertDialog.Builder builder) {
         dialog = builder.create();
         dialog.show();
+        return dialog;
     }
 
     private void message(String title, String body) {
@@ -116,8 +114,28 @@ public final class MainActivity extends Ui {
 
     @Override void help() {
         if (playing || recording) return;
+        commands.cancel();
+        if (tab == 2) {
+            message("Что слышит собака", "Собаки различают голоса других собак и лай в разных ситуациях. " +
+                    "При встрече важны также запах, движения, поза и взгляд.\n\n" +
+                    "В некоторых записях скуления нашли частоты выше 20 кГц. Что они означают, пока неизвестно. " +
+                    "Для сравнения с фоном выберите «Сравнить высокие частоты». Обычный разбор работает только до 8 кГц.\n\n" +
+                    "Запишите звук и отметьте, что было дальше. Если рядом две знакомые игрушки, " +
+                    "нажмите «Предложить две игрушки». После выбора можно сохранить звук и действие вместе. " +
+                    "Похожий звук в другой день может сопровождать другое действие.\n\n" +
+                    "Исследования · Molnár и др., 2009 · Sibiryakova и др., 2021");
+            return;
+        }
+        if (tab == 1) {
+            message("Когда собака отвечает", "Обращайте внимание на взгляд, позу и действия. " +
+                    "Иногда собака переводит взгляд между человеком и нужной вещью. Предложите два знакомых " +
+                    "предмета и проверьте, какой она возьмёт. Не направляйте её взглядом или жестом. " +
+                    "При следующей пробе поменяйте стороны по схеме в приложении. " +
+                    "Выбор может зависеть от запаха, стороны и обстановки.");
+            return;
+        }
         show(new AlertDialog.Builder(this).setTitle("Как провести пробу")
-                .setMessage("Три кнопки включают разные записи лая. Их значения выбраны для опыта. " +
+                .setMessage("Кнопки включают разные записи лая. Их значения выбраны для опыта. " +
                         "Собака может не знать их или реагировать просто на чужой лай.\n\n" +
                         "1. Выберите спокойное место. Начните тихо, держите телефон подальше от ушей. " +
                         "Прекратите при испуге, напряжении или возбуждении.\n\n" +
@@ -129,115 +147,14 @@ public final class MainActivity extends Ui {
                         "Сохранённые записи остаются на устройстве.")
                 .setPositiveButton("Понятно", null)
                 .setNeutralButton("Источники", (d, i) -> message("Об аудио",
-                        "Обрезка, приведение к 16 кГц и выравнивание уровня. Все три оригинала на Freesound под CC0.\n\n" +
-                        "Голос · nfrae · 100032\nКо мне · UnderlinedDesigns · 191687\nМесто · davidmenke · 231762\n\n" +
+                        "Обрезка, приведение к 16 кГц и выравнивание уровня. Оригиналы на Freesound под CC0.\n\n" +
+                        "Голос · nfrae · 100032\nКо мне · UnderlinedDesigns · 191687\nМесто · davidmenke · 231762\n" +
+                        "Сидеть · ipears1 · 118072\nЛежать · rickyjezz · 122104\nСтоять · Jace · 155312\n" +
+                        "Рядом · magnus589 · 184575\nДай лапу · Bobby Beck · 32318\nАпорт · felix.blume · 199261\n\n" +
                         "Сигналы и резервная модель используют ESC-10, Karol J. Piczak, CC BY 3.0. " +
                         "creativecommons.org/licenses/by/3.0/\n\nОсновной анализ · Google YAMNet и LiteRT. " +
                         "Apache 2.0, apache.org/licenses/LICENSE-2.0\n\nДанные, авторы и проверка модели\n" +
                         "github.com/krasking94/dogperevod/tree/main/research")));
-    }
-
-    private short[] builtIn(int index) {
-        try (InputStream in = getResources().openRawResource(RAW[index])) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[4096];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            return decode(out.toByteArray());
-        } catch (IOException e) { throw new IllegalStateException(e); }
-    }
-
-    private void commands() {
-        hero("Команды", "Звучит только лай. Начните с низкой громкости.", SUN);
-        List<Journal.Clip> clips = db.clips();
-        add(page, label("Подать сигнал", 20, INK, true), 21);
-        for (int i = 0; i < 3; i++) {
-            final int cue = i;
-            String detail = DESCRIPTIONS[i];
-            sources[i] = 0;
-            for (Journal.Clip clip : clips) {
-                if (clip.binding == i) {
-                    sources[i] = clip.id;
-                    detail = "Моя запись №" + clip.id;
-                }
-            }
-            cues[i] = sources[i] == 0 ? builtIn(i) : db.audio(sources[i]);
-            LinearLayout item = add(page, row(), 11);
-            action(item, WHITE, 22, () -> trial(cue, false));
-            pad(item, 14, 15);
-            item.addView(icon(ICONS[i], ACCENTS[i], PALE[i], 26, 50));
-            LinearLayout copy = flex(item, column());
-            copy.setPadding(dp(13), 0, dp(6), 0);
-            add(copy, label(NAMES[i], 20, INK, true), 0);
-            add(copy, label(detail, 13, MUTED, false), 4);
-            if (getResources().getConfiguration().screenWidthDp >= 360 &&
-                    getResources().getConfiguration().fontScale <= 1.15f) {
-                Wave wave = new Wave(cues[i], ACCENTS[i], 21);
-                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(68), dp(34));
-                params.rightMargin = dp(12);
-                item.addView(wave, params);
-            }
-            item.addView(icon(R.drawable.ic_play, WHITE, INK, 20, 42));
-        }
-        LinearLayout probe = add(page, row(), 14);
-        action(probe, LILAC, 18, () -> trial(random.nextInt(4), true));
-        pad(probe, 13, 11);
-        probe.addView(icon(R.drawable.ic_random, BLUE, 0, 23, 34));
-        TextView name = flex(probe, label("Случайная проба", 16, BLUE, true));
-        pad(name, 8, 0);
-        probe.addView(icon(R.drawable.ic_chevron, BLUE, 0, 18, 28));
-        note(page, "Собаке нужно выучить сигналы. В случайной пробе иногда будет тишина для сравнения.", 12);
-    }
-
-    private void trial(int cue, boolean blind) {
-        if (playing) return;
-        if (getSystemService(AudioManager.class).getStreamVolume(AudioManager.STREAM_MUSIC) == 0) {
-            toast("Включите тихий звук мультимедиа");
-            return;
-        }
-        playing = true;
-        long at = System.currentTimeMillis();
-        long clip = cue == SILENT ? 0 : sources[cue];
-        short[] audio = cue == SILENT ? new short[RATE] : cues[cue];
-        LinearLayout box = column();
-        pad(box, 20, 8);
-        TextView status = add(box, label("Идёт проба…", 16, INK, true), 8);
-        CheckBox assisted = new CheckBox(this);
-        assisted.setText("Была подсказка или жест");
-        assisted.setTextColor(INK);
-        assisted.setSoundEffectsEnabled(false);
-        if (!blind) add(box, assisted, 6);
-        for (int i = 0; i < REACTIONS.length; i++) {
-            int response = i;
-            TextView choice = button(REACTIONS[i], LILAC, BLUE, () -> {
-                if (playing) return;
-                db.trial(at, cue, clip, blind, assisted.isChecked(), response);
-                dialog.dismiss();
-                toast("В журнале · " + NAMES[cue] + " → " + REACTIONS[response]);
-            });
-            choice.setEnabled(false);
-            choice.setAlpha(.45f);
-            add(box, choice, 6);
-        }
-        android.widget.ScrollView sheet = new android.widget.ScrollView(this);
-        sheet.addView(box);
-        show(new AlertDialog.Builder(this).setTitle(blind ? "Случайная проба" : "Сигнал «" + NAMES[cue] + "»")
-                .setView(sheet).setNegativeButton("Отменить", null));
-        dialog.setOnDismissListener(d -> {
-            if (playing) { sound.cancel(); playing = false; }
-        });
-        sound.play(audio, () -> {
-            playing = false;
-            status.setText("Первое действие за 5 секунд");
-            for (int i = 1; i < box.getChildCount(); i++) {
-                box.getChildAt(i).setEnabled(true);
-                box.getChildAt(i).setAlpha(1f);
-            }
-        }, () -> {
-            playing = false;
-            dialog.dismiss();
-            toast("Не удалось воспроизвести сигнал");
-        });
     }
 
     private void play(short[] samples) {
@@ -297,6 +214,8 @@ public final class MainActivity extends Ui {
             add(box, button("Выбрать аудио или видео", LILAC, BLUE, this::openFile), 10);
             note(page, "Разбор идёт на телефоне. Запись попадёт в коллекцию только после сохранения.", 14);
         }
+        add(page, button("Сравнить высокие частоты", MINT, GREEN,
+                () -> startActivity(new Intent(this, BandActivity.class))), 14);
         List<Journal.Clip> clips = db.clips();
         add(page, label("Мои записи  ·  " + clips.size(), 20, INK, true), 23);
         if (clips.isEmpty()) note(page, "Сохраните примеры и подпишите ситуации, например «У двери» или «Во время игры».", 9);
@@ -308,7 +227,7 @@ public final class MainActivity extends Ui {
             LinearLayout text = flex(item, column());
             add(text, label(clip.label, 17, INK, true), 0);
             add(text, label("№" + clip.id + "  ·  " + date(clip.time), 13, MUTED, false), 4);
-            if (clip.binding >= 0) add(text, label("Сигнал «" + NAMES[clip.binding] + "»", 14, BLUE, true), 5);
+            if (clip.binding >= 0) add(text, label("Сигнал «" + Cue.nameOf(clip.binding) + "»", 14, BLUE, true), 5);
             item.addView(icon(R.drawable.ic_chevron, BLUE, LILAC, 18, 36));
         }
     }
@@ -433,7 +352,7 @@ public final class MainActivity extends Ui {
             Wave wave = add(box, new Wave(sample, BLUE, 60), 14);
             wave.getLayoutParams().height = dp(60);
             note(box, String.format(RU, "Длина %.1f с   ·   Звуковых фрагментов %d\nАктивный звук %.2f с   ·   Пик %.0f дБFS",
-                    result.durationSeconds, result.bursts, result.activeSeconds, result.peakDb), 10);
+                    result.durationSeconds, result.bursts, result.activeSeconds, (double) Math.round(result.peakDb)), 10);
             if (result.clipped) add(box, label("Возможна перегрузка микрофона. Отойдите чуть дальше.", 14, RED, true), 8);
             if (match != null) {
                 add(box, label("Похожая запись", 15, GREEN, true), 15);
@@ -441,7 +360,11 @@ public final class MainActivity extends Ui {
             } else note(box, "В вашей коллекции пока нет близкого примера.", 12);
             note(box, "Модель может ошибаться. Сходство по звуку не доказывает, что ситуации совпадают.", 9);
             add(box, button(playing ? "Остановить" : "Прослушать", LILAC, BLUE, () -> play(sample)), 14);
-            add(box, button("Сохранить с подписью", BLUE, WHITE, this::saveSample), 8);
+            add(box, button("Сохранить с подписью", BLUE, WHITE, () -> saveSample("")), 8);
+            add(box, button("Предложить две игрушки", MINT, GREEN, () -> {
+                linkNextChoice = true;
+                navigate(1);
+            }), 8);
         }
         add(page, button("Сбросить и записать снова", BG, BLUE, this::discard), 7);
     }
@@ -455,15 +378,29 @@ public final class MainActivity extends Ui {
         render();
     }
 
-    private void saveSample() {
+    boolean awaitingChoice() { return linkNextChoice && sample != null; }
+
+    void offerChoiceLabel(String observation) {
+        if (!awaitingChoice()) return;
+        linkNextChoice = false;
+        saveSample(observation);
+    }
+
+    private void saveSample(String observation) {
         EditText input = new EditText(this);
         input.setHint("Например, у двери");
         input.setSingleLine(true);
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(48)});
+        input.setText(observation);
+        input.setSelection(input.length());
         LinearLayout form = column();
         pad(form, 18, 10);
+        if (!observation.isEmpty())
+            note(form, "Выбор уже в «Диалоге». Можно сохранить предшествующий звук с этой подписью. " +
+                    "Связь между звуком и выбором ещё нужно проверить.", 0);
         add(form, input, 0);
-        show(new AlertDialog.Builder(this).setTitle("Что происходило?").setView(form)
+        show(new AlertDialog.Builder(this).setTitle(observation.isEmpty() ? "Что происходило?" :
+                "Сохранить звук из «Разбора»?").setView(form)
                 .setNegativeButton("Отмена", null).setPositiveButton("Сохранить", null));
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String label = input.getText().toString().trim();
@@ -471,7 +408,7 @@ public final class MainActivity extends Ui {
             db.save(label, sample);
             dialog.dismiss();
             discard();
-            toast("Запись сохранена. Нажмите на неё для настройки сигнала.");
+            toast("Запись сохранена в «Разборе»");
         });
     }
 
@@ -481,11 +418,14 @@ public final class MainActivity extends Ui {
         show(new AlertDialog.Builder(this).setTitle(clip.label).setItems(options, (d, index) -> {
             if (index == 0) play(db.audio(clip.id));
             else if (index == 1) {
+                Cue[] cues = Cue.values();
+                String[] names = new String[cues.length];
+                for (int j = 0; j < cues.length; j++) names[j] = cues[j].title;
                 show(new AlertDialog.Builder(this).setTitle("Какой сигнал заменить?")
-                        .setItems(new String[]{NAMES[0], NAMES[1], NAMES[2]}, (dlg, cue) -> {
-                            db.bind(cue, clip.id);
+                        .setItems(names, (dlg, cue) -> {
+                            db.bind(cues[cue].id, clip.id);
                             render();
-                            toast("Назначено · " + NAMES[cue]);
+                            toast("Назначено · " + names[cue]);
                         }).setNegativeButton("Отмена", null));
             } else if (index == 2 && clip.binding >= 0) {
                 db.bind(-1, clip.id);
@@ -513,7 +453,7 @@ public final class MainActivity extends Ui {
         title("Журнал");
         LinearLayout stats = card(15);
         add(stats, label("Без подсказок", 19, INK, true), 0);
-        int[] totals = new int[4], hits = new int[4];
+        TrialStats report = new TrialStats();
         int index = 0;
         long lastId = -1;
         TextView heading = add(page, label("Последние пробы", 20, INK, true), 22);
@@ -521,26 +461,33 @@ public final class MainActivity extends Ui {
             while (c.moveToNext()) {
                 int cue = c.getInt(2), reaction = c.getInt(6);
                 boolean assisted = c.getInt(5) == 1;
-                boolean success = matched(cue, reaction);
-                if (!assisted) {
-                    totals[cue]++;
-                    if (success || (cue == SILENT && reaction != 4)) hits[cue]++;
-                }
+                boolean success = Cue.matched(cue, reaction);
+                report.record(cue, reaction, assisted);
                 if (index++ >= 30) continue;
                 if (lastId == -1) lastId = c.getLong(0);
                 LinearLayout item = card(9);
-                add(item, label(NAMES[cue] + " → " + REACTIONS[reaction], 16, success ? GREEN : INK, true), 0);
-                String kind = c.getInt(4) == 1 ? "случайная" : assisted ? "с подсказкой" : "без подсказки";
+                add(item, label(Cue.nameOf(cue) + " → " + Cue.reactionOf(reaction), 16, success ? GREEN : INK, true), 0);
+                String kind = assisted ? "с подсказкой" : c.getInt(4) == 1 ? "случайная" : "без подсказки";
                 String source = c.getLong(3) == 0 ? "" : "  ·  №" + c.getLong(3);
                 add(item, label(date(c.getLong(1)) + "  ·  " + kind + source, 13, MUTED, false), 6);
             }
         }
-        for (int i = 0; i < 4; i++) {
-            LinearLayout line = add(stats, row(), 13);
-            flex(line, label(i == SILENT ? "Реакция на тишину" : NAMES[i], 16, INK, false));
-            add(line, label(totals[i] == 0 ? "—" : hits[i] + " из " + totals[i], 16, BLUE, true), 0);
-        }
-        note(stats, "Для команд считаются точные совпадения, для тишины — любая реакция. Включены все версии сигналов.", 15);
+        int silent = report.count(Cue.SILENT);
+        if (index > 0) {
+            for (Cue cue : Cue.values()) {
+                int n = report.count(cue.id);
+                if (n == 0 && report.inSilence(cue) == 0) continue;
+                LinearLayout line = add(stats, row(), 13);
+                flex(line, label(cue.title, 16, INK, true));
+                add(line, label(n == 0 ? "—" : report.matches(cue) + " из " + n, 16, BLUE, true), 0);
+                if (silent > 0) add(stats, label("То же действие в тишине — " +
+                        report.inSilence(cue) + " из " + silent, 14, MUTED, false), 4);
+            }
+            note(stats, "Проб с подсказкой — " + report.assisted + ". Они исключены из сводки. " +
+                    "Учтены все варианты сигналов.", 15);
+            note(stats, silent == 0 ? "Для сравнения с тишиной запустите «Проверку» в командах." :
+                    "Любая реакция в тишине — " + report.silentReactions + " из " + silent + ".", 8);
+        } else note(stats, "Здесь можно сравнить реакцию на команду и тишину.", 8);
         if (index == 0) {
             heading.setText("Пока нет проб");
             note(page, "Включите сигнал в разделе «Команды» и отметьте первое действие собаки.", 8);

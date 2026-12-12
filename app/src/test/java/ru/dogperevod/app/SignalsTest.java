@@ -16,10 +16,9 @@ public class SignalsTest {
     }
 
     @Test public void silenceIsAControlNotASuccess() {
-        for (int i = 0; i < Signals.REACTIONS.length; i++)
-            assertFalse(Signals.matched(Signals.SILENT, i));
-        assertTrue(Signals.matched(2, 2));
-        assertFalse(Signals.matched(2, 0));
+        for (int i = 0; i < 11; i++) assertFalse(Cue.matched(Cue.SILENT, i));
+        assertTrue(Cue.matched(2, 2));
+        assertFalse(Cue.matched(2, 0));
     }
 
     @Test public void limitsLevelAndDoesNotAmplify() {
@@ -32,10 +31,11 @@ public class SignalsTest {
 
     @Test public void builtInCuesHaveDistinctBoundedAudio() throws Exception {
         Set<Integer> hashes = new HashSet<>();
-        for (String name : new String[]{"voice", "come", "place"}) {
+        for (Cue cue : Cue.values()) {
+            String name = cue.name().toLowerCase(java.util.Locale.ROOT);
             byte[] content = Files.readAllBytes(new File("src/main/res/raw/cue_" + name + ".pcm").toPath());
             short[] pcm = Signals.decode(content);
-            assertTrue(pcm.length < Signals.RATE * 2);
+            assertTrue(pcm.length > Signals.RATE / 5 && pcm.length < Signals.RATE * 2);
             assertTrue(Acoustics.analyze(pcm, Signals.RATE).usable);
             for (short x : pcm) assertTrue(Math.abs((int) x) <= 11000);
             assertTrue(hashes.add(java.util.Arrays.hashCode(content)));
